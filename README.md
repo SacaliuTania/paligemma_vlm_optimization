@@ -26,7 +26,12 @@ The model shows a fine contextual understanding, but its zero-shot responses can
    
 2. **Environmental Sensitivity:** Strong atmospheric or background disturbances (like fog) easily hijack the model's attention. Instead of focusing on the core objects, it gets distracted by the weather elements:
    <img width="775" height="335" alt="image" src="https://github.com/user-attachments/assets/c81025da-a41f-44a1-9bfa-bba3efa06ffb" />
-Results for the image above 
+
+   
+  Results for the image above   
+
+
+  
 <img width="825" height="288" alt="image" src="https://github.com/user-attachments/assets/24a1010c-2db1-4e65-a9f0-851b18abac33" />
 
 
