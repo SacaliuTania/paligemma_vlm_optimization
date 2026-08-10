@@ -7,11 +7,15 @@ The model was tested for a variety of prompts before the fine-tuning stage. The 
 * **Detailed Description (`detdesc`):** Generating rich, extended descriptions.
 * **Object Detection (`detect <class_name>`):** Locating specific objects inside the image.
 
-Standard results 
+  
+
+Standard results   
+
+
 <img width="751" height="381" alt="image" src="https://github.com/user-attachments/assets/23f3490c-5c4e-426c-9e54-291ed9cb9638" />
 <img width="826" height="316" alt="image" src="https://github.com/user-attachments/assets/41236c50-3738-4e88-8368-fbf5bd0d0f6f" />
 
-he model shows a fine contextual understanding, but its zero-shot responses can feel quite unpredictable.
+The model shows a fine contextual understanding, but its zero-shot responses can feel quite unpredictable.
 
 
 ##  2. Model Limitations
