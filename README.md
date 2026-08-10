@@ -9,7 +9,9 @@ The model was tested for a variety of prompts before the fine-tuning stage. The 
 
   
 
-Standard results   
+
+
+  Standard results   
 
 
 <img width="751" height="381" alt="image" src="https://github.com/user-attachments/assets/23f3490c-5c4e-426c-9e54-291ed9cb9638" />
