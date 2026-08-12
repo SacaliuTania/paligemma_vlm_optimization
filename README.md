@@ -58,13 +58,13 @@ Optimization and C++ inference stages:
   * For the decoder/LLM part, I could not fit everything on my 6GB VRAM. I tried splitting the instructions to offload heavy calculations to the system RAM, but ran into resource walls. 
   * The final solution was exporting the text decoder into **ONNX format**, creating a hybrid setup where weights stay on system RAM and stream to the GPU as needed during inference. This made the execution run for 1-2 minutes.
 
-  * ## 5. SIMD Hardware Optimization
+  * ##  5. SIMD Hardware Optimization
  
 
 
     I implemented SIMD hardware optimization, which allows the CPU to perform the same instruction on multiple data points simultaneously. This accelerates the preprocessing and postprocessing phases, resulting in a running time of approximately 50 seconds.
 
-    * ## 6. Paligemma and Segformer pipeline
+    * ##  6. Paligemma and Segformer pipeline
    
   A hybrid pipeline combines object detection and semantic segmentation in order to highlight the objects of interest.
   The Paligemma model performs object detection based on a text prompt (e.g., "detect car"). It outputs the bounding box coordinates for the target object. A pre-trained SegFormer model processes the entire image to generate a high-resolution semantic mask for all classes.
