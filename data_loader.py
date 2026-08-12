@@ -4,7 +4,8 @@ os.environ["HF_HOME"] = "D:\\facultate\\huggingface_cache"
 
 import json
 import random
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 import torch
 from torch.utils.data import Dataset
 
@@ -21,6 +22,43 @@ IGNORE_LABELS = {
     "static", "dynamic", "license plate", "ground", "unlabeled"
 }
 
+# --- VQ-VAE pentru segmentare (big_vision, TensorFlow) ---
+# Se incarca o singura data, lazy, doar daca tasks include "segment"
+# (ca sa nu forteze dependinta de TensorFlow cand faci doar caption/detect).
+_vqvae_checkpoint = None
+
+
+def _get_vqvae_checkpoint():
+    global _vqvae_checkpoint
+    if _vqvae_checkpoint is None:
+        from big_vision.pp.proj.paligemma.segmentation import get_checkpoint
+        _vqvae_checkpoint = get_checkpoint(model="oi")
+    return _vqvae_checkpoint
+
+
+def mask_to_seg_tokens(mask_64x64):
+    """
+    mask_64x64: numpy array binar (0/1), shape (64, 64) -- masca deja
+    decupata la bounding box si redimensionata.
+    Returneaza un string de forma "<seg013><seg087>...<seg042>" (16 tokeni).
+    """
+    from big_vision.pp.proj.paligemma.segmentation import encode_to_codebook_indices
+    import tensorflow as tf
+
+    checkpoint = _get_vqvae_checkpoint()
+    mask_tf = tf.constant(mask_64x64[None, ..., None], dtype=tf.float32)
+    codes = encode_to_codebook_indices(mask_tf, checkpoint)  # shape (1, 16)
+    codes = codes.numpy()[0]
+    return "".join(f"<seg{int(c):03d}>" for c in codes)
+
+
+def polygon_to_mask(polygon, img_w, img_h):
+    """Rasterizeaza un poligon (lista de puncte [x,y]) intr-o masca binara PIL."""
+    mask_img = Image.new("L", (img_w, img_h), 0)
+    draw = ImageDraw.Draw(mask_img)
+    draw.polygon([tuple(p) for p in polygon], fill=1)
+    return mask_img
+
 
 def polygon_to_bbox(polygon):
     xs = [p[0] for p in polygon]
@@ -29,7 +67,6 @@ def polygon_to_bbox(polygon):
 
 
 def bbox_to_loc_tokens(xmin, ymin, xmax, ymax, img_w, img_h):
-    # PaliGemma: ordinea e y_min, x_min, y_max, x_max, normalizat pe 1024 bins
     y0 = int(round(ymin / img_h * 1023))
     x0 = int(round(xmin / img_w * 1023))
     y1 = int(round(ymax / img_h * 1023))
@@ -38,7 +75,6 @@ def bbox_to_loc_tokens(xmin, ymin, xmax, ymax, img_w, img_h):
 
 
 def build_detection_target(objects, img_w, img_h, class_name):
-
     parts = []
     for poly in objects:
         xmin, ymin, xmax, ymax = polygon_to_bbox(poly)
@@ -47,8 +83,31 @@ def build_detection_target(objects, img_w, img_h, class_name):
     return " ; ".join(parts)
 
 
-def build_caption_target(class_counts):
+def build_segmentation_target(objects, img_w, img_h, class_name):
+    """
+    Pentru fiecare instanta (poligon) din aceasta clasa: bbox + masca decupata
+    si redimensionata la 64x64, encodata in 16 tokeni <seg>.
+    """
+    parts = []
+    for poly in objects:
+        xmin, ymin, xmax, ymax = polygon_to_bbox(poly)
+        xmin_i, ymin_i = int(max(0, xmin)), int(max(0, ymin))
+        xmax_i, ymax_i = int(min(img_w, xmax)), int(min(img_h, ymax))
+        if xmax_i <= xmin_i or ymax_i <= ymin_i:
+            continue  # bbox degenerat, sarim instanta
 
+        full_mask = polygon_to_mask(poly, img_w, img_h)
+        cropped = full_mask.crop((xmin_i, ymin_i, xmax_i, ymax_i))
+        cropped = cropped.resize((64, 64), Image.NEAREST)
+        mask_np = np.array(cropped, dtype=np.float32)
+
+        loc = bbox_to_loc_tokens(xmin, ymin, xmax, ymax, img_w, img_h)
+        seg = mask_to_seg_tokens(mask_np)
+        parts.append(f"{loc}{seg} {class_name}")
+    return " ; ".join(parts)
+
+
+def build_caption_target(class_counts):
     fragments = []
     for cls, count in class_counts.items():
         if cls in THING_CLASSES and count > 0:
@@ -85,16 +144,17 @@ def parse_polygons_json(json_path):
 
 class CityscapesVLMDataset(Dataset):
     """
-    caption + detection
-    fiecare item este un dictionar de forma {image_path, prompt, target}.
+    caption + detectie + segmentare de instanta.
+    tasks: subset din ("caption", "detect", "segment")
     """
 
     def __init__(self, split="train", processor=None, max_images=None,
-                 tasks=("caption", "detect"), max_target_chars=2000):
-
+                 tasks=("caption", "detect"), max_target_chars=2000,
+                 max_seg_target_chars=6000):
         self.processor = processor
         self.samples = []
         self.max_target_chars = max_target_chars
+        self.max_seg_target_chars = max_seg_target_chars
         self.skipped_long = 0
 
         img_split_dir = os.path.join(IMG_ROOT, split)
@@ -131,12 +191,24 @@ class CityscapesVLMDataset(Dataset):
                         for cls, polys in by_class.items()
                     )
                     if len(target) > self.max_target_chars:
-                        # scena prea aglomerata (multe obiecte) -> target foarte
-                        # lung -> pas de antrenare mult mai lent decat media.
-                        # Sarim exemplul, dar imaginea conteaza in continuare la
-                        # n_seen / max_images, ca sa nu schimbam volumul global.
                         self.skipped_long += 1
                     else:
+                        self.samples.append({
+                            "image_path": img_path,
+                            "prompt": prompt,
+                            "target": target,
+                        })
+
+                if "segment" in tasks and by_class:
+                    classes_present = list(by_class.keys())
+                    prompt = "<image> segment " + " ; ".join(classes_present)
+                    target = " ; ".join(
+                        build_segmentation_target(polys, img_w, img_h, cls)
+                        for cls, polys in by_class.items()
+                    )
+                    if len(target) > self.max_seg_target_chars:
+                        self.skipped_long += 1
+                    elif target:
                         self.samples.append({
                             "image_path": img_path,
                             "prompt": prompt,
@@ -150,8 +222,8 @@ class CityscapesVLMDataset(Dataset):
                 break
 
         if self.skipped_long:
-            print(f"[CityscapesVLMDataset] Sarite {self.skipped_long} exemple de detectie "
-                  f"cu target > {self.max_target_chars} caractere (scene prea aglomerate).")
+            print(f"[CityscapesVLMDataset] Sarite {self.skipped_long} exemple "
+                  f"cu target prea lung (scene prea aglomerate).")
 
         random.shuffle(self.samples)
 
@@ -161,70 +233,42 @@ class CityscapesVLMDataset(Dataset):
     def __getitem__(self, idx):
         item = self.samples[idx]
         image = Image.open(item["image_path"]).convert("RGB")
-        return{
+        return {
             "image": image,
             "prompt": item["prompt"],
             "target": item["target"],
         }
 
-def make_fn(processor, max_length = 1024):
+
+def make_fn(processor, max_length=1024):
     def fn(batch):
         images = [b["image"] for b in batch]
         prompts = [b["prompt"] for b in batch]
         targets = [b["target"] for b in batch]
 
-        model_inputs = processor(text = prompts,
-                                 images = images,
-                                 suffix = targets,
-                                 return_tensors = "pt",
-                                 padding = "longest",
-                                 truncation = "only_second",
-                                 max_length = max_length
+        model_inputs = processor(text=prompts,
+                                 images=images,
+                                 suffix=targets,
+                                 return_tensors="pt",
+                                 padding="longest",
+                                 truncation="only_second",
+                                 max_length=max_length
                                  )
-
         return model_inputs
 
     return fn
 
 
 if __name__ == "__main__":
+    print("Test rapid: caption + detect + segment, pe 2 imagini")
     dataset = CityscapesVLMDataset(
         split="train",
-        max_images=2,          # doar 2 imagini, ca sa vezi rapid
-        tasks=("caption", "detect"),
+        max_images=2,
+        tasks=("caption", "detect", "segment"),
     )
-
     print(f"Numar total de exemple generate: {len(dataset)}")
-
-    for i in range(min(5, len(dataset))):
+    for i in range(min(6, len(dataset))):
         sample = dataset[i]
-        print(f"Exemplu {i}")
+        print(f"\nExemplu {i}")
         print("Prompt:", sample["prompt"])
-        print("Target:", sample["target"])
-        print("Imagine:", sample["image"].size)  # (width, height)
-
-    from transformers import AutoProcessor
-    processor = AutoProcessor.from_pretrained(
-        "google/paligemma-3b-pt-224",
-        token=os.environ.get("HF_TOKEN"),
-        local_files_only=True,
-    )
-
-    full_dataset = CityscapesVLMDataset(
-        split="train",
-        max_images=1000,
-        tasks=("caption", "detect"),
-    )
-
-    token_lengths = []
-    for s in full_dataset.samples:
-        n_tokens = len(processor.tokenizer(s["target"])["input_ids"])
-        token_lengths.append(n_tokens)
-
-    token_lengths.sort()
-    print(f"\nNumar total exemple (max_images=1000): {len(full_dataset)}")
-    print(f"Lungime target (tokeni) - min: {token_lengths[0]}, "
-          f"median: {token_lengths[len(token_lengths)//2]}, "
-          f"max: {token_lengths[-1]}")
-    n_over = sum(1 for t in token_lengths if t > 800)
-    print(f"Exemple cu target > 800 tokeni (risc de trunchiere cu max_length=1024): {n_over}")
+        print("Target (primele 300 caractere):", sample["target"][:300])

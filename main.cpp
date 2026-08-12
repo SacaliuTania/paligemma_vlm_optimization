@@ -11,6 +11,8 @@
 #include <nlohmann/json.hpp>
 #include <onnxruntime_cxx_api.h>
 
+#include <immintrin.h>
+
 using namespace nvinfer1;
 using json = nlohmann::json;
 
@@ -57,7 +59,7 @@ uint16_t float_to_half(float f) {
 
 int main() {
 
-    // PREPROCESARE
+    // PREPROCESARE PREPROCESSING
     //cv::Mat img = cv::imread("D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000041_000019_leftImg8bit.png");
 
     cv::Mat img = cv::imread("D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000028_000019_leftImg8bit.png");
@@ -75,17 +77,57 @@ int main() {
     int H = 224;
     int W = 224;
 
-    //PREPROCESARE INITIALA
+    //PREPROCESARE INITIALA = INITIAL PREPROCESSING
+    // std::vector<float> blob(3 * H * W);
+    // for (int r = 0; r < H; r++) {
+    //     for (int c = 0; c < W; c++) {
+    //         auto pixel = imgForModel.at<cv::Vec3b>(r, c);
+    //         for (int ch = 0; ch < 3; ++ch) {
+    //             blob[ch * H * W + r * W + c] = (pixel[ch] / 255.0f - 0.5f) / 0.5f;
+    //         }
+    //     }
+    // }
+
+    //SIMD PREPROCESSING
     std::vector<float> blob(3 * H * W);
-    for (int r = 0; r < H; r++) {
-        for (int c = 0; c < W; c++) {
-            auto pixel = imgForModel.at<cv::Vec3b>(r, c);
-            for (int ch = 0; ch < 3; ++ch) {
-                blob[ch * H * W + r * W + c] = (pixel[ch] / 255.0f - 0.5f) / 0.5f;
-            }
+    int total_pixels = H * W; // 224 * 224 = 50176
+    const uint8_t* src_data = imgForModel.data;
+
+    // Constante pentru vectorizare AVX2
+    __m256 v_inv_255 = _mm256_set1_ps(1.0f / 255.0f);
+    __m256 v_half    = _mm256_set1_ps(0.5f);
+    __m256 v_two     = _mm256_set1_ps(2.0f); // înmulțirea cu 2.0 e mai rapidă decât împărțirea la 0.5
+
+    int i = 0;
+    // Procesăm câte 8 pixeli simultan în regim paralel (256-bit)
+    for (; i <= total_pixels - 8; i += 8) {
+        float r_val[8], g_val[8], b_val[8];
+        for(int j = 0; j < 8; ++j) {
+            r_val[j] = (float)src_data[(i + j) * 3 + 0];
+            g_val[j] = (float)src_data[(i + j) * 3 + 1];
+            b_val[j] = (float)src_data[(i + j) * 3 + 2];
         }
+
+        __m256 vr = _mm256_loadu_ps(r_val);
+        __m256 vg = _mm256_loadu_ps(g_val);
+        __m256 vb = _mm256_loadu_ps(b_val);
+
+        //formula ((val / 255.0) - 0.5) * 2.0 vecto
+        vr = _mm256_mul_ps(_mm256_sub_ps(_mm256_mul_ps(vr, v_inv_255), v_half), v_two);
+        vg = _mm256_mul_ps(_mm256_sub_ps(_mm256_mul_ps(vg, v_inv_255), v_half), v_two);
+        vb = _mm256_mul_ps(_mm256_sub_ps(_mm256_mul_ps(vb, v_inv_255), v_half), v_two);
+
+        _mm256_storeu_ps(&blob[i], vr);
+        _mm256_storeu_ps(&blob[total_pixels + i], vg);
+        _mm256_storeu_ps(&blob[2 * total_pixels + i], vb);
     }
-    
+
+
+    for (; i < total_pixels; ++i) {
+        blob[i]                    = (src_data[i * 3 + 0] / 255.0f - 0.5f) / 0.5f;
+        blob[total_pixels + i]     = (src_data[i * 3 + 1] / 255.0f - 0.5f) / 0.5f;
+        blob[2 * total_pixels + i] = (src_data[i * 3 + 2] / 255.0f - 0.5f) / 0.5f;
+    }
 
     std::cout << "preproc done" << std::endl;
 
@@ -300,20 +342,58 @@ int main() {
     std::cout << "Caption generat: " << caption << std::endl;
     std::cout << "Timp inferenta: " << ms << " ms" << std::endl;
 
-    // POSTPROCESARE
+    // INITIAL POSRPROCESSING
+    // cv::Mat resImg = img.clone();
+    // cv::resize(resImg, displayImg, cv::Size(672, 672));
+    //
+    // std::vector<std::string> lines = wrapText(caption, 40);
+    // int y = displayImg.rows - 20 - (int)(lines.size() - 1) * 30;
+    //
+    // for (const auto& line : lines) {
+    //     cv::putText(displayImg, line, cv::Point(15, y),
+    //                 cv::FONT_HERSHEY_COMPLEX, 0.7, cv::Scalar(135, 200, 154), 2, cv::LINE_8);
+    //     y += 30;
+    // }
+
+    //SIMD POSTPROCESSING
     cv::Mat resImg = img.clone();
     cv::resize(resImg, displayImg, cv::Size(672, 672));
 
+    //std::string caption;
+    caption.reserve(256); // Pre-alocăm memorie pentru a evita realocările dinamice în buclă
+
+    for (size_t i = prompt_len; i < generated_ids.size(); i++) {
+        int64_t id = generated_ids[i];
+        if (id == EOS_TOKEN_ID) continue;
+
+        const std::string& tok = id_to_token[id];
+        // Parsare optimizată pentru tokenii SentencePiece
+        if (tok.size() >= 3 &&
+            (uint8_t)tok[0] == 0xE2 && (uint8_t)tok[1] == 0x96 && (uint8_t)tok[2] == 0x81) {
+            caption.push_back(' ');
+            caption.append(tok, 3, std::string::npos);
+            } else {
+                caption.append(tok);
+            }
+    }
+
+    std::cout << "Caption generat: " << caption << std::endl;
+    std::cout << "Timp total inferenta + procesare: " << ms << " ms" << std::endl;
+
     std::vector<std::string> lines = wrapText(caption, 40);
-    int y = displayImg.rows - 20 - (int)(lines.size() - 1) * 30;
+    int line_height = 30;
+    int y = displayImg.rows - 20 - (int)(lines.size() - 1) * line_height;
 
     for (const auto& line : lines) {
         cv::putText(displayImg, line, cv::Point(15, y),
-                    cv::FONT_HERSHEY_COMPLEX, 0.7, cv::Scalar(135, 200, 154), 2, cv::LINE_8);
-        y += 30;
+                    cv::FONT_HERSHEY_COMPLEX, 0.7, cv::Scalar(0, 0, 0), 4, cv::LINE_8); // Contur negru
+        cv::putText(displayImg, line, cv::Point(15, y),
+                    cv::FONT_HERSHEY_COMPLEX, 0.7, cv::Scalar(135, 200, 154), 2, cv::LINE_8); // Text verde
+        y += line_height;
     }
 
     cv::imshow("Captioning", displayImg);
     cv::waitKey(0);
     return 0;
 }
+

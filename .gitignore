@@ -24,3 +24,5 @@ local_paligemma/
 *.jpg
 *.jpeg
 vocab.json
+
+SegformerPlusPlus/

@@ -14,8 +14,8 @@ MODEL_ID = "D:\\facultate\\practica_lic\\paligemma\\local_paligemma"
 TOKEN = ""
 ADAPTER_DIR = "D:\\facultate\\practica_lic\\paligemma_finetuned\\checkpoint-856"
 
-#image_path = r"D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000041_000019_leftImg8bit.png"
-image_path = r"D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000045_000019_leftImg8bit.png"
+image_path = r"D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000041_000019_leftImg8bit.png"
+#image_path = r"D:\\facultate\\proiecte_bune\\segmentare_semantica\\leftImg8bit_trainvaltest\\leftImg8bit\\test\\bonn\\bonn_000045_000019_leftImg8bit.png"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 print("Incarcare")
@@ -38,7 +38,7 @@ else:
     print(f"Imaginea nu e la calea: {image_path}")
     exit()
 
-prompt = ("<image> caption en")
+prompt = ("<image> detect traffic sign")
 
 inputs = processor(text=prompt, images=pil_image, return_tensors="pt").to(device)
 input_len = inputs["input_ids"].shape[-1]
